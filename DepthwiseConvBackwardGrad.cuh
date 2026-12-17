@@ -48,6 +48,11 @@ void depthwiseConvBackwardGrad(
     const int filterHWIdx = static_cast<int>(blockIdx.x) % FILTER_FULL_SIZE;
     const int filterOffsetHIdx = filterHWIdx / FILTER_SIZE - FILTER_PADD_SIZE;
     const int filterOffsetWIdx = filterHWIdx % FILTER_SIZE - FILTER_PADD_SIZE;
+    // Calculate the first H_out, W_out indexes and their steps for the given thread
+    const int outHStartIdx = tInWarpIdx / outWSize;
+    const int outWStartIdx = tInWarpIdx % outWSize;
+    const int outHStep = WARP_SIZE / outWSize;
+    const int outWStep = WARP_SIZE % outWSize;
     // Sum the contribution values for the given thread
     float threadValue = 0.0f;
     for (int BIdx = warpInBlockIdx; BIdx < BSize; BIdx += WARPS_PER_BLOCK) {
@@ -55,17 +60,27 @@ void depthwiseConvBackwardGrad(
         const int BCIdx = BIdx * CSize + CIdx;
         const int outBCIdxPart = BCIdx * outHWSize;
         const int inBCIdxPart = BCIdx * inHSize * inWSize;
-        // Iterate the contributions in the current batch
+        // Iterate the contributions in the current batch, stepping the next H_out, W_out
+        // indexes along with the flat index to avoid a division for every contribution
+        int outHNextIdx = outHStartIdx;
+        int outWNextIdx = outWStartIdx;
         for (int outHWIdx = tInWarpIdx; outHWIdx < outHWSize; outHWIdx += WARP_SIZE) {
-            // Calculate contribution input and output tensor indexes
-            const int outHIdx = outHWIdx / outWSize;
-            const int outWIdx = outHWIdx % outWSize;
+            // Take the current output indexes and advance them, carrying W_out overflow to H_out
+            const int outHIdx = outHNextIdx;
+            const int outWIdx = outWNextIdx;
+            outHNextIdx += outHStep;
+            outWNextIdx += outWStep;
+            if (outWNextIdx >= outWSize) {
+                outWNextIdx -= outWSize;
+                ++outHNextIdx;
+            }
+            // Calculate contribution input tensor indexes
             const int inHIdx = outHIdx * STRIDE + filterOffsetHIdx;
             const int inWIdx = outWIdx * STRIDE + filterOffsetWIdx;
             // Check if padding or not was used during forward conv for this contribution
             if (inHIdx < 0 || inHIdx >= inHSize || inWIdx < 0 || inWIdx >= inWSize) continue;
             // Calculate contribution global input and output tensor indexes
-            const int outIdx = outBCIdxPart + outHIdx * outWSize + outWIdx;
+            const int outIdx = outBCIdxPart + outHWIdx;
             const int inIdx = inBCIdxPart + inHIdx * inWSize + inWIdx;
             // Add the contribution value to the thread's sum
             const float outValue = outputGradTensor[outIdx];
